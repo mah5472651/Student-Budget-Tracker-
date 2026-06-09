@@ -1,4 +1,4 @@
-package com.example.studentbudgettracker
+package com.studentbudgettracker.app
 
 import android.content.Context
 import android.os.Bundle
@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,7 @@ import java.time.LocalDate
 import java.time.Month
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,7 +82,7 @@ class MainActivity : ComponentActivity() {
 enum class TransactionType { Income, Expense }
 
 data class BudgetTransaction(
-    val id: Long,
+    val id: String,
     val type: TransactionType,
     val title: String,
     val category: String,
@@ -94,22 +96,37 @@ class TransactionStore(context: Context) {
 
     fun load(): List<BudgetTransaction> {
         val raw = prefs.getString("transactions", "[]") ?: "[]"
-        val array = JSONArray(raw)
-        return buildList {
-            for (index in 0 until array.length()) {
-                val item = array.getJSONObject(index)
-                add(
-                    BudgetTransaction(
-                        id = item.getLong("id"),
-                        type = TransactionType.valueOf(item.getString("type")),
-                        title = item.getString("title"),
-                        category = item.getString("category"),
-                        amount = item.getDouble("amount"),
-                        date = LocalDate.parse(item.getString("date"), formatter)
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val id = item.optString("id", "").trim()
+                    val type = item.optString("type", "").trim()
+                    val title = item.optString("title", "").trim()
+                    val category = item.optString("category", "").trim()
+                    val amount = item.optDouble("amount", Double.NaN)
+                    val dateString = item.optString("date", "").trim()
+
+                    if (id.isBlank() || type.isBlank() || title.isBlank() || category.isBlank()) continue
+                    if (amount.isNaN() || amount <= 0.0) continue
+
+                    val parsedType = runCatching { TransactionType.valueOf(type) }.getOrNull() ?: continue
+                    val parsedDate = runCatching { LocalDate.parse(dateString, formatter) }.getOrNull() ?: continue
+
+                    add(
+                        BudgetTransaction(
+                            id = id,
+                            type = parsedType,
+                            title = title,
+                            category = category,
+                            amount = amount,
+                            date = parsedDate
+                        )
                     )
-                )
-            }
-        }.sortedByDescending { it.date }
+                }
+            }.sortedByDescending { it.date }
+        }.getOrElse { emptyList() }
     }
 
     fun save(transactions: List<BudgetTransaction>) {
@@ -135,7 +152,7 @@ private val currency = NumberFormat.getCurrencyInstance(Locale.US)
 @Composable
 fun BudgetApp(store: TransactionStore) {
     val transactions = remember { mutableStateListOf<BudgetTransaction>() }
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         transactions.clear()
@@ -278,10 +295,27 @@ fun MoneyPill(label: String, value: Double, color: Color, modifier: Modifier = M
 
 @Composable
 fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
-    var type by remember { mutableStateOf(TransactionType.Expense) }
-    var title by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("") }
+    var type by rememberSaveable { mutableStateOf(TransactionType.Expense) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("") }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun sanitizeAmountInput(input: String): String {
+        val filtered = buildString {
+            var seenDot = false
+            for (char in input) {
+                when {
+                    char.isDigit() -> append(char)
+                    char == '.' && !seenDot -> {
+                        append(char)
+                        seenDot = true
+                    }
+                }
+            }
+        }
+        return filtered
+    }
 
     Card(shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -316,14 +350,20 @@ fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
 
             OutlinedTextField(
                 value = title,
-                onValueChange = { title = it },
+                onValueChange = {
+                    title = it
+                    errorMessage = null
+                },
                 label = { Text("Title") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             OutlinedTextField(
                 value = amount,
-                onValueChange = { amount = it.filter { char -> char.isDigit() || char == '.' } },
+                onValueChange = {
+                    amount = sanitizeAmountInput(it)
+                    errorMessage = null
+                },
                 label = { Text("Amount") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
@@ -331,7 +371,10 @@ fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
             )
             OutlinedTextField(
                 value = category,
-                onValueChange = { category = it },
+                onValueChange = {
+                    category = it
+                    errorMessage = null
+                },
                 label = { Text("Category, e.g. Books, Food, Tuition") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
@@ -343,7 +386,7 @@ fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
                     if (title.isNotBlank() && category.isNotBlank() && parsedAmount != null && parsedAmount > 0) {
                         onAdd(
                             BudgetTransaction(
-                                id = System.currentTimeMillis(),
+                                id = UUID.randomUUID().toString(),
                                 type = type,
                                 title = title.trim(),
                                 category = category.trim(),
@@ -354,6 +397,9 @@ fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
                         title = ""
                         amount = ""
                         category = ""
+                        errorMessage = null
+                    } else {
+                        errorMessage = "Enter a title, category, and amount greater than zero."
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -361,6 +407,10 @@ fun AddTransactionCard(onAdd: (BudgetTransaction) -> Unit) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Save transaction")
+            }
+
+            errorMessage?.let {
+                Text(it, color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -501,5 +551,5 @@ fun StudentBudgetTheme(content: @Composable () -> Unit) {
 
 private fun Month.displayName(): String {
     return name.lowercase()
-        .replaceFirstChar { it.titlecase(Locale.US) }
+        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
 }

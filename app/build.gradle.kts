@@ -14,7 +14,7 @@ val keystoreProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.example.studentbudgettracker"
+    namespace = "com.studentbudgettracker.app"
     compileSdk = 35
 
     defaultConfig {
